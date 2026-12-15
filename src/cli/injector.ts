@@ -11,6 +11,7 @@ export interface InjectOptions {
   dryRun?: boolean;
   createIfMissing?: boolean;
   serverName?: string;
+  backup?: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -208,8 +209,9 @@ export function injectJsonConfig(
     };
   }
 
+  const shouldBackup = exists && options.backup !== false;
   let backupPath: string | undefined;
-  if (exists) {
+  if (shouldBackup) {
     backupPath = createBackup(target.configPath);
   }
 
@@ -220,7 +222,9 @@ export function injectJsonConfig(
     status: exists ? "updated" : "created",
     backupPath,
     message: exists
-      ? `Updated ${target.configPath} (backup: ${backupPath})`
+      ? backupPath
+        ? `Updated ${target.configPath} (backup: ${backupPath})`
+        : `Updated ${target.configPath}`
       : `Created ${target.configPath}`,
   };
 }
@@ -266,8 +270,9 @@ export function injectTomlConfig(
     };
   }
 
+  const shouldBackup = exists && options.backup !== false;
   let backupPath: string | undefined;
-  if (exists) {
+  if (shouldBackup) {
     backupPath = createBackup(target.configPath);
   }
 
@@ -278,7 +283,9 @@ export function injectTomlConfig(
     status: exists ? "updated" : "created",
     backupPath,
     message: exists
-      ? `Updated ${target.configPath} (backup: ${backupPath})`
+      ? backupPath
+        ? `Updated ${target.configPath} (backup: ${backupPath})`
+        : `Updated ${target.configPath}`
       : `Created ${target.configPath}`,
   };
 }

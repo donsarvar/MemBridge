@@ -13,10 +13,16 @@
     "dist",
     "README.md"
   ],
+  "workspaces": [
+    "apps/*"
+  ],
   "scripts": {
     "build": "tsc",
+    "build:all": "npm run build && npm --workspace=@membridge/desktop run build",
     "dev:server": "tsx src/server/index.ts",
     "dev:cli": "tsx src/cli/index.ts",
+    "desktop:dev": "npm --workspace=@membridge/desktop run tauri dev",
+    "desktop:build": "npm --workspace=@membridge/desktop run tauri build",
     "start": "node dist/server/index.js",
     "test": "vitest run",
     "test:watch": "vitest",

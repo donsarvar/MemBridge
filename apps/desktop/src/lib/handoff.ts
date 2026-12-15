@@ -1,0 +1,77 @@
+import type { Checkpoint, ProjectSummary } from "../types";
+
+export function formatCheckpointHandoffPrompt(
+  project: ProjectSummary,
+  checkpoint: Checkpoint
+): string {
+  const lines: string[] = [
+    `# Context Handoff: ${project.name}`,
+    `Resuming from **${checkpoint.sourceAgent}** (Checkpoint #${checkpoint.id}, saved ${checkpoint.createdAt}).`,
+  ];
+
+  if (project.techStack) {
+    lines.push(`- **Tech Stack:** ${project.techStack}`);
+  }
+  if (project.description) {
+    lines.push(`- **Project Description:** ${project.description}`);
+  }
+
+  lines.push("", "## Current State", checkpoint.summary);
+
+  if (checkpoint.decisions.length > 0) {
+    lines.push("", "## Architectural Decisions");
+    for (const decision of checkpoint.decisions) {
+      lines.push(`- ${decision}`);
+    }
+  }
+
+  if (checkpoint.activeFiles.length > 0) {
+    lines.push("", "## Active Files");
+    for (const file of checkpoint.activeFiles) {
+      lines.push(`- \`${file}\``);
+    }
+  }
+
+  lines.push(
+    "",
+    "## Next Steps",
+    checkpoint.nextSteps || "Review current state and continue implementation.",
+    "",
+    "Please acknowledge this context and proceed directly with the Next Steps."
+  );
+
+  return lines.join("\n");
+}
+
+export function formatRelativeTime(isoDate?: string | null): string {
+  if (!isoDate) return "—";
+  const parsed = Date.parse(isoDate);
+  if (Number.isNaN(parsed)) return isoDate;
+
+  const diffSec = Math.floor((Date.now() - parsed) / 1000);
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) return `${diffDays}d ago`;
+  return new Date(parsed).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+export function getAgentBadgeStyle(agent?: string | null): string {
+  const normalized = (agent ?? "").toLowerCase();
+  if (normalized.includes("claude")) {
+    return "bg-amber-500/10 text-amber-300 border-amber-500/20";
+  }
+  if (normalized.includes("codex") || normalized.includes("openai") || normalized.includes("gpt")) {
+    return "bg-emerald-500/10 text-emerald-300 border-emerald-500/20";
+  }
+  if (normalized.includes("antigravity") || normalized.includes("gemini")) {
+    return "bg-sky-500/10 text-sky-300 border-sky-500/20";
+  }
+  return "bg-zinc-500/10 text-zinc-300 border-zinc-500/20";
+}

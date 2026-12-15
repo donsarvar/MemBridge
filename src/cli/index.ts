@@ -69,6 +69,11 @@ export function buildCli(): Command {
       "Preview changes without creating backups or writing config files",
       false
     )
+    .option(
+      "--no-backup",
+      "Skip creating .bak backup files before modifying existing configs"
+    )
+    .option("--json", "Output machine-readable JSON", false)
     .action(
       (opts: {
         client?: string[];
@@ -77,6 +82,8 @@ export function buildCli(): Command {
         command?: string;
         args?: string[];
         dryRun?: boolean;
+        backup?: boolean;
+        json?: boolean;
       }) => {
         const allTargets = detectClientTargets();
         let selectedTargets = allTargets;
@@ -89,9 +96,12 @@ export function buildCli(): Command {
             (c) => !ALL_CLIENT_IDS.includes(c as ClientId)
           );
           if (invalid.length > 0) {
-            console.error(
-              `Unknown client(s): ${invalid.join(", ")}. Valid options: ${ALL_CLIENT_IDS.join(", ")}`
-            );
+            const errorMsg = `Unknown client(s): ${invalid.join(", ")}. Valid options: ${ALL_CLIENT_IDS.join(", ")}`;
+            if (opts.json) {
+              console.log(JSON.stringify({ error: errorMsg, outcomes: [] }));
+            } else {
+              console.error(errorMsg);
+            }
             process.exitCode = 1;
             return;
           }
@@ -104,18 +114,37 @@ export function buildCli(): Command {
             ? { command: "npx", args: ["-y", "membridge", "serve"] }
             : resolveDefaultServerCommand();
 
+        const outcomes = connectTargets(selectedTargets, spec, {
+          dryRun: opts.dryRun,
+          forceAll: Boolean(opts.all),
+          createIfMissing: Boolean(opts.all) || explicitClients,
+          backup: opts.backup !== false,
+        });
+
+        const hasError = outcomes.some((o) => o.status === "error");
+
+        if (opts.json) {
+          console.log(
+            JSON.stringify({
+              dryRun: Boolean(opts.dryRun),
+              serverCommand: spec,
+              outcomes: outcomes.map((o) => ({
+                ...o,
+                configured: isServerConfiguredInFile(o.target),
+              })),
+            })
+          );
+          if (hasError) {
+            process.exitCode = 1;
+          }
+          return;
+        }
+
         console.log(
           `MemBridge Connect (${opts.dryRun ? "dry-run" : "applying"}):`
         );
         console.log(`Server command: ${spec.command} ${spec.args.join(" ")}\n`);
 
-        const outcomes = connectTargets(selectedTargets, spec, {
-          dryRun: opts.dryRun,
-          forceAll: Boolean(opts.all),
-          createIfMissing: Boolean(opts.all) || explicitClients,
-        });
-
-        let hasError = false;
         let touchedOrConfigured = 0;
 
         for (const outcome of outcomes) {
@@ -128,7 +157,6 @@ export function buildCli(): Command {
                   ? "[--]"
                   : "[ERR]";
 
-          if (outcome.status === "error") hasError = true;
           if (outcome.status !== "skipped" && outcome.status !== "error") {
             touchedOrConfigured++;
           }
@@ -164,38 +192,66 @@ export function buildCli(): Command {
       "Show MemBridge database stats and connected AI client configuration status"
     )
     .option("--db <path>", "Custom path to SQLite database file")
-    .action(async (opts: { db?: string }) => {
+    .option("--json", "Output machine-readable JSON", false)
+    .action(async (opts: { db?: string; json?: boolean }) => {
       const dbPath = opts.db ?? resolveDefaultDbPath();
       const dbExists = fs.existsSync(dbPath);
-      console.log(`Database: ${dbPath} (${dbExists ? "exists" : "not created yet"})`);
+      let projectCount = 0;
+      let totalCheckpoints = 0;
 
       if (dbExists) {
         const db = await MemBridgeDB.open(dbPath);
         try {
           const projects = db.listProjects();
-          const totalCheckpoints = projects.reduce(
+          projectCount = projects.length;
+          totalCheckpoints = projects.reduce(
             (sum, p) => sum + p.checkpoint_count,
             0
-          );
-          console.log(
-            `Tracked projects: ${projects.length} | Total checkpoints: ${totalCheckpoints}`
           );
         } finally {
           db.close();
         }
       }
 
-      console.log("\nAI Client Configs:");
       const targets = detectClientTargets();
-      for (const target of targets) {
+      const clients = targets.map((target) => {
         const configured = isServerConfiguredInFile(target);
         const state = configured
           ? "CONNECTED"
           : target.exists
             ? "NOT CONFIGURED"
             : target.detectedReason.toUpperCase();
+        return {
+          ...target,
+          configured,
+          state,
+        };
+      });
+
+      if (opts.json) {
         console.log(
-          `- ${target.displayName} (${target.id}): ${state} -> ${target.configPath}`
+          JSON.stringify({
+            dbPath,
+            dbExists,
+            projectCount,
+            totalCheckpoints,
+            clients,
+          })
+        );
+        return;
+      }
+
+      console.log(`Database: ${dbPath} (${dbExists ? "exists" : "not created yet"})`);
+      if (dbExists) {
+        console.log(
+          `Tracked projects: ${projectCount} | Total checkpoints: ${totalCheckpoints}`
+        );
+      }
+
+      console.log("\nAI Client Configs:");
+      for (const client of clients) {
+        console.log(
+          `- ${client.displayName} (${client.id}): ${client.state} -> ${client.configPath}`
         );
       }
     });

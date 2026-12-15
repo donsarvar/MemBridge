@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/types.ts","./src/components/ClientsHub.tsx","./src/components/ProjectsExplorer.tsx","./src/components/SettingsPanel.tsx","./src/lib/handoff.ts","./src/lib/tauri.ts"],"version":"5.9.3"}

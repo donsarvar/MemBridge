@@ -155,10 +155,29 @@ Returns chronological (`asc`, default) or reverse-chronological (`desc`) checkpo
 
 ---
 
+## Desktop Tray App & Dashboard (`apps/desktop`)
+
+MemBridge includes a **Tauri v2 + React + TypeScript + Tailwind CSS** system tray / menu bar application for non-technical users:
+
+- **Menu Bar / System Tray Widget:** Launches as a compact `420x620` dark-mode popover with one-click expansion into a `1020x700` full dashboard.
+- **Clients Connection Hub:** Displays real-time status for Claude Desktop, Claude Code, OpenAI Codex CLI, and Antigravity with one-click **Connect All** / **Connect** (creating `.bak` backups before editing).
+- **Projects & Checkpoints Explorer:** Reads `~/.membridge/memory.db` directly via bundled SQLite (`rusqlite`) to inspect projects, source agents, decisions, active files, and next steps, with a **Copy Handoff Prompt** button on every checkpoint.
+- **Settings & Pro License:** Configure database path, toggle automatic `.bak` backups, and activate a commercial license key.
+
+Run or build the desktop app from the repository root:
+
+```bash
+npm run desktop:dev
+npm run desktop:build
+```
+
+---
+
 ## Development & Testing
 
 ```bash
 npm run typecheck
 npm run build
 npm test
+npm run build:all
 ```
