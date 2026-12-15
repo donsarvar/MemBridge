@@ -1,3 +1,5 @@
+pub mod mcp_server;
+
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -147,13 +149,8 @@ fn find_core_cli_script() -> Option<PathBuf> {
 }
 
 fn run_core_cli(args: &[&str]) -> Option<String> {
-    if let Some(script) = find_core_cli_script() {
-        let output = Command::new("node").arg(script).args(args).output().ok()?;
-        if output.status.success() || !output.stdout.is_empty() {
-            return String::from_utf8(output.stdout).ok();
-        }
-    }
-    let output = Command::new("membridge").args(args).output().ok()?;
+    let script = find_core_cli_script()?;
+    let output = Command::new("node").arg(script).args(args).output().ok()?;
     if output.status.success() || !output.stdout.is_empty() {
         return String::from_utf8(output.stdout).ok();
     }
@@ -282,19 +279,60 @@ fn connect_client_fallback(target: &ClientStatus, auto_backup: bool) -> ConnectO
         }
     }
 
-    let server_cmd = find_core_cli_script()
+    let workspace_server = find_core_cli_script()
         .and_then(|cli| cli.parent().and_then(|p| p.parent()).map(|d| d.join("server/index.js")))
         .filter(|p| p.exists());
 
-    let (cmd, args): (String, Vec<String>) = if let Some(server_js) = server_cmd {
+    let (cmd, args): (String, Vec<String>) = if let Some(server_js) = workspace_server {
         ("node".to_string(), vec![server_js.to_string_lossy().to_string()])
+    } else if let Ok(exe_path) = std::env::current_exe() {
+        (
+            exe_path.to_string_lossy().to_string(),
+            vec!["--mcp-serve".to_string()],
+        )
     } else {
         ("npx".to_string(), vec!["-y".into(), "membridge".into(), "serve".into()])
     };
 
     if target.format == "toml" {
         let existing = fs::read_to_string(&path).unwrap_or_default();
-        if check_client_configured(&path, "toml") {
+        let args_toml = args
+            .iter()
+            .map(|a| format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let section = format!(
+            "[mcp_servers.membridge]\ncommand = \"{}\"\nargs = [{}]",
+            cmd.replace('\\', "\\\\").replace('"', "\\\""),
+            args_toml
+        );
+
+        let normalized = existing.replace("\r\n", "\n");
+        let mut kept_lines: Vec<&str> = Vec::new();
+        let mut existing_block: Vec<&str> = Vec::new();
+        let mut in_target = false;
+        for line in normalized.lines() {
+            let t = line.trim();
+            if t.starts_with('[') && t.ends_with(']') {
+                if t == "[mcp_servers.membridge]"
+                    || t == "[mcp_servers.\"membridge\"]"
+                    || t == "[mcp_servers.membridge.env]"
+                {
+                    in_target = true;
+                    existing_block.push(line);
+                    continue;
+                } else {
+                    in_target = false;
+                }
+            }
+            if in_target {
+                existing_block.push(line);
+            } else {
+                kept_lines.push(line);
+            }
+        }
+
+        if !existing_block.is_empty() && existing_block.join("\n").trim() == section.trim() {
             return ConnectOutcomeDto {
                 client_id: target.id.clone(),
                 display_name: target.display_name.clone(),
@@ -304,6 +342,7 @@ fn connect_client_fallback(target: &ClientStatus, auto_backup: bool) -> ConnectO
                 configured: true,
             };
         }
+
         let mut backup_path = None;
         if existed && auto_backup {
             let bak = format!("{}.bak", target.config_path);
@@ -311,20 +350,12 @@ fn connect_client_fallback(target: &ClientStatus, auto_backup: bool) -> ConnectO
                 backup_path = Some(bak);
             }
         }
-        let args_toml = args
-            .iter()
-            .map(|a| format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"")))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let section = format!(
-            "[mcp_servers.membridge]\ncommand = \"{}\"\nargs = [{}]\n",
-            cmd.replace('\\', "\\\\").replace('"', "\\\""),
-            args_toml
-        );
-        let next = if existing.trim().is_empty() {
-            section
+
+        let base_body = kept_lines.join("\n").trim_end().to_string();
+        let next = if base_body.is_empty() {
+            format!("{section}\n")
         } else {
-            format!("{}\n\n{section}", existing.trim_end())
+            format!("{base_body}\n\n{section}\n")
         };
         if let Err(e) = fs::write(&path, next) {
             return ConnectOutcomeDto {

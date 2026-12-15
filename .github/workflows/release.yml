@@ -1,0 +1,104 @@
+name: Release Desktop & Core
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version tag override for manual draft release (defaults to tauri.conf.json version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify Core & Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck core package
+        run: npm run typecheck
+
+      - name: Build core and desktop frontend
+        run: npm run build:all
+
+      - name: Run unit tests
+        run: npm test
+
+  release:
+    name: Build Tauri (${{ matrix.platform }})
+    needs: verify
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+            tauri_args: "--target universal-apple-darwin"
+          - platform: windows-latest
+            rust_targets: ""
+            tauri_args: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build core package & desktop frontend
+        run: npm run build:all
+
+      - name: Build Tauri bundles & upload draft release assets
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || (inputs.version != '' && format('v{0}', inputs.version) || 'v__VERSION__') }}
+          releaseName: "MemBridge v__VERSION__"
+          releaseBody: |
+            ## MemBridge Desktop & MCP Server
+
+            Zero-terminal cross-AI persistent memory and context handoff for **Claude Desktop**, **Claude Code**, **OpenAI Codex CLI**, and **Antigravity**.
+
+            ### Installers
+            - **macOS (Universal Apple Silicon + Intel):** `.dmg`
+            - **Windows (x64):** `-setup.exe` (NSIS) and `.msi`
+
+            > Both installers include the standalone MemBridge MCP stdio server (`--mcp-serve`) with bundled SQLite—no separate Node.js installation required.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.tauri_args }}
