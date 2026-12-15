@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AUTO_SAVE_RULE_END,
+  AUTO_SAVE_RULE_START,
   connectTargets,
+  injectGlobalAutoCheckpointRules,
   isServerConfiguredInFile,
   upsertTomlMcpSection,
 } from "../src/cli/injector.js";
@@ -174,5 +177,45 @@ describe("MemBridge CLI Auto-Installer", () => {
     expect(nextContent).toContain(
       'args = ["C:\\\\Users\\\\alice\\\\MemBridge\\\\dist\\\\server\\\\index.js"]'
     );
+  });
+
+  it("injects delimited auto-checkpoint rules into CLAUDE.md and AGENTS.md idempotently with .bak backups", () => {
+    const claudeDir = path.join(tmpHome, ".claude");
+    const codexDir = path.join(tmpHome, ".codex");
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.mkdirSync(codexDir, { recursive: true });
+
+    const claudeMd = path.join(claudeDir, "CLAUDE.md");
+    const originalClaudeMd = "# Custom User Rules\nAlways use strict TypeScript.\n";
+    fs.writeFileSync(claudeMd, originalClaudeMd, "utf8");
+
+    const outcomes = injectGlobalAutoCheckpointRules({
+      homeDir: tmpHome,
+      env: {},
+    });
+
+    const claudeOut = outcomes.find((o) => o.clientId === "claude-code");
+    const codexOut = outcomes.find((o) => o.clientId === "codex-cli");
+    expect(claudeOut?.status).toBe("updated");
+    expect(claudeOut?.backupPath).toBe(`${claudeMd}.bak`);
+    expect(fs.readFileSync(`${claudeMd}.bak`, "utf8")).toBe(originalClaudeMd);
+
+    const nextClaudeMd = fs.readFileSync(claudeMd, "utf8");
+    expect(nextClaudeMd).toContain("Always use strict TypeScript.");
+    expect(nextClaudeMd).toContain(AUTO_SAVE_RULE_START);
+    expect(nextClaudeMd).toContain(AUTO_SAVE_RULE_END);
+    expect(nextClaudeMd).toContain("membridge:save_checkpoint");
+
+    expect(codexOut?.status).toBe("created");
+    const agentsMd = path.join(codexDir, "AGENTS.md");
+    expect(fs.existsSync(agentsMd)).toBe(true);
+    expect(fs.readFileSync(agentsMd, "utf8")).toContain(AUTO_SAVE_RULE_START);
+
+    // Re-running is idempotent and does not duplicate the block
+    const secondRun = injectGlobalAutoCheckpointRules({
+      homeDir: tmpHome,
+      env: {},
+    });
+    expect(secondRun.every((o) => o.status === "unchanged")).toBe(true);
   });
 });

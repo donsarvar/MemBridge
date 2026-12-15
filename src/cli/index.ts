@@ -10,7 +10,11 @@ import {
 } from "../server/formatters.js";
 import { startStdioServer } from "../server/index.js";
 import type { ClientId, McpServerCommandSpec } from "../types/index.js";
-import { connectTargets, isServerConfiguredInFile } from "./injector.js";
+import {
+  connectTargets,
+  injectGlobalAutoCheckpointRules,
+  isServerConfiguredInFile,
+} from "./injector.js";
 import { ALL_CLIENT_IDS, detectClientTargets } from "./targets.js";
 
 export function resolveDefaultServerCommand(): McpServerCommandSpec {
@@ -73,6 +77,10 @@ export function buildCli(): Command {
       "--no-backup",
       "Skip creating .bak backup files before modifying existing configs"
     )
+    .option(
+      "--no-rules",
+      "Skip injecting MemBridge auto-checkpoint rules into CLAUDE.md and AGENTS.md"
+    )
     .option("--json", "Output machine-readable JSON", false)
     .action(
       (opts: {
@@ -83,6 +91,7 @@ export function buildCli(): Command {
         args?: string[];
         dryRun?: boolean;
         backup?: boolean;
+        rules?: boolean;
         json?: boolean;
       }) => {
         const allTargets = detectClientTargets();
@@ -98,7 +107,7 @@ export function buildCli(): Command {
           if (invalid.length > 0) {
             const errorMsg = `Unknown client(s): ${invalid.join(", ")}. Valid options: ${ALL_CLIENT_IDS.join(", ")}`;
             if (opts.json) {
-              console.log(JSON.stringify({ error: errorMsg, outcomes: [] }));
+              console.log(JSON.stringify({ error: errorMsg, outcomes: [], ruleOutcomes: [] }));
             } else {
               console.error(errorMsg);
             }
@@ -121,6 +130,16 @@ export function buildCli(): Command {
           backup: opts.backup !== false,
         });
 
+        const ruleOutcomes =
+          opts.rules !== false
+            ? injectGlobalAutoCheckpointRules({
+                backup: opts.backup !== false,
+                dryRun: opts.dryRun,
+                clientIds: selectedTargets.map((t) => t.id),
+                createIfMissing: Boolean(opts.all) || explicitClients,
+              })
+            : [];
+
         const hasError = outcomes.some((o) => o.status === "error");
 
         if (opts.json) {
@@ -132,6 +151,7 @@ export function buildCli(): Command {
                 ...o,
                 configured: isServerConfiguredInFile(o.target),
               })),
+              ruleOutcomes,
             })
           );
           if (hasError) {
@@ -164,6 +184,12 @@ export function buildCli(): Command {
           console.log(
             `${icon} ${outcome.target.displayName} (${outcome.target.id}): ${outcome.message}`
           );
+        }
+
+        for (const ruleOutcome of ruleOutcomes) {
+          if (ruleOutcome.status !== "skipped") {
+            console.log(`[RULE] ${ruleOutcome.clientId}: ${ruleOutcome.message}`);
+          }
         }
 
         if (touchedOrConfigured === 0 && !hasError) {

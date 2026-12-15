@@ -1,21 +1,29 @@
 pub mod mcp_server;
+pub mod session_watcher;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WindowEvent};
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub db_path: String,
     pub auto_backup: bool,
+    #[serde(default = "default_true")]
+    pub auto_recovery_enabled: bool,
     pub license_key: String,
     pub license_status: String,
     pub license_email: Option<String>,
@@ -69,6 +77,7 @@ pub struct CheckpointDto {
     pub decisions: Vec<String>,
     pub active_files: Vec<String>,
     pub next_steps: String,
+    pub is_auto_recovery: bool,
     pub created_at: String,
 }
 
@@ -111,6 +120,7 @@ fn load_settings_internal() -> AppSettings {
     AppSettings {
         db_path: default_db_path().to_string_lossy().to_string(),
         auto_backup: true,
+        auto_recovery_enabled: true,
         license_key: String::new(),
         license_status: "free".to_string(),
         license_email: None,
@@ -536,6 +546,92 @@ fn get_client_statuses() -> Vec<ClientStatus> {
     detect_clients_fallback()
 }
 
+const AUTO_SAVE_RULE_START: &str = "<!-- MEMBRIDGE_AUTO_SAVE_START -->";
+const AUTO_SAVE_RULE_END: &str = "<!-- MEMBRIDGE_AUTO_SAVE_END -->";
+const AUTO_SAVE_RULE_BLOCK: &str = "<!-- MEMBRIDGE_AUTO_SAVE_START -->\n## MemBridge Auto-Checkpoint Rule\nAutomatically call `membridge:save_checkpoint` silently after completing significant code changes, architectural decisions, or every ~4-5 turns so work can be resumed seamlessly if session limits are reached.\n<!-- MEMBRIDGE_AUTO_SAVE_END -->";
+
+fn inject_rule_file(path: &Path, auto_backup: bool) {
+    let exists = path.exists();
+    if let Some(parent) = path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let existing = if exists {
+        fs::read_to_string(path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let normalized = existing.replace("\r\n", "\n");
+    let next = if let (Some(start), Some(end)) = (
+        normalized.find(AUTO_SAVE_RULE_START),
+        normalized.find(AUTO_SAVE_RULE_END),
+    ) {
+        if end >= start {
+            let after_end = end + AUTO_SAVE_RULE_END.len();
+            if &normalized[start..after_end] == AUTO_SAVE_RULE_BLOCK {
+                return;
+            }
+            let prefix = normalized[..start].trim_end();
+            let suffix = normalized[after_end..].trim_start();
+            let mut parts = Vec::new();
+            if !prefix.is_empty() {
+                parts.push(prefix);
+            }
+            parts.push(AUTO_SAVE_RULE_BLOCK);
+            if !suffix.is_empty() {
+                parts.push(suffix);
+            }
+            format!("{}\n", parts.join("\n\n"))
+        } else {
+            format!("{}\n\n{AUTO_SAVE_RULE_BLOCK}\n", normalized.trim_end())
+        }
+    } else if normalized.trim().is_empty() {
+        format!("{AUTO_SAVE_RULE_BLOCK}\n")
+    } else {
+        format!("{}\n\n{AUTO_SAVE_RULE_BLOCK}\n", normalized.trim_end())
+    };
+
+    if exists && auto_backup {
+        let bak = format!("{}.bak", path.display());
+        let _ = fs::copy(path, bak);
+    }
+    let _ = fs::write(path, next);
+}
+
+fn inject_auto_checkpoint_rules_rust(
+    client_ids: Option<&Vec<String>>,
+    create_all: bool,
+    auto_backup: bool,
+) {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let codex_home = std::env::var("CODEX_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+
+    let includes = |id: &str| match client_ids {
+        Some(ids) if !ids.is_empty() => ids.iter().any(|x| x == id),
+        _ => true,
+    };
+
+    if includes("claude-code") {
+        let claude_dir = home.join(".claude");
+        let claude_md = claude_dir.join("CLAUDE.md");
+        if create_all || claude_md.exists() || claude_dir.exists() || home.join(".claude.json").exists() {
+            inject_rule_file(&claude_md, auto_backup);
+        }
+    }
+
+    if includes("codex-cli") {
+        let agents_md = codex_home.join("AGENTS.md");
+        if create_all || agents_md.exists() || codex_home.exists() {
+            inject_rule_file(&agents_md, auto_backup);
+        }
+    }
+}
+
 #[tauri::command]
 fn connect_clients(
     client_ids: Option<Vec<String>>,
@@ -549,6 +645,9 @@ fn connect_clients(
     }
     if !settings.auto_backup {
         args.push("--no-backup".to_string());
+    }
+    if !settings.auto_recovery_enabled {
+        args.push("--no-rules".to_string());
     }
     if let Some(ref ids) = client_ids {
         if !ids.is_empty() {
@@ -611,7 +710,7 @@ fn connect_clients(
         }
     }
 
-    // Fallback: Rust native injection mirroring core injector logic
+    // Standalone packaged fallback: Rust native injection using current_exe() --mcp-serve
     let targets = detect_clients_fallback();
     let selected: Vec<ClientStatus> = match client_ids {
         Some(ref ids) if !ids.is_empty() => targets
@@ -621,7 +720,7 @@ fn connect_clients(
         _ => targets,
     };
 
-    Ok(selected
+    let outcomes: Vec<ConnectOutcomeDto> = selected
         .iter()
         .map(|target| {
             let detected = target.exists || target.detected_reason != "Not detected";
@@ -639,17 +738,33 @@ fn connect_clients(
                 connect_client_fallback(target, settings.auto_backup)
             }
         })
-        .collect())
+        .collect();
+
+    if settings.auto_recovery_enabled {
+        inject_auto_checkpoint_rules_rust(
+            client_ids.as_ref(),
+            create_all,
+            settings.auto_backup,
+        );
+    }
+
+    Ok(outcomes)
 }
 
-fn open_readonly_db() -> Result<Option<(Connection, PathBuf)>, String> {
+#[tauri::command]
+fn recover_latest_session() -> Result<session_watcher::RecoveryResultDto, String> {
+    let settings = load_settings_internal();
+    let db_path = PathBuf::from(&settings.db_path);
+    session_watcher::recover_latest_session_now(&db_path)
+}
+
+fn open_existing_db() -> Result<Option<(Connection, PathBuf)>, String> {
     let settings = load_settings_internal();
     let db_path = PathBuf::from(&settings.db_path);
     if !db_path.exists() {
         return Ok(None);
     }
-    let conn = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?;
+    let conn = mcp_server::open_db(&db_path)?;
     Ok(Some((conn, db_path)))
 }
 
@@ -678,7 +793,7 @@ fn get_db_overview() -> Result<DbOverviewDto, String> {
 
 #[tauri::command]
 fn list_projects() -> Result<Vec<ProjectSummaryDto>, String> {
-    let Some((conn, _)) = open_readonly_db()? else {
+    let Some((conn, _)) = open_existing_db()? else {
         return Ok(Vec::new());
     };
 
@@ -724,7 +839,7 @@ fn list_projects() -> Result<Vec<ProjectSummaryDto>, String> {
 
 #[tauri::command]
 fn get_project_checkpoints(project_name: String) -> Result<Vec<CheckpointDto>, String> {
-    let Some((conn, _)) = open_readonly_db()? else {
+    let Some((conn, _)) = open_existing_db()? else {
         return Ok(Vec::new());
     };
 
@@ -738,6 +853,7 @@ fn get_project_checkpoints(project_name: String) -> Result<Vec<CheckpointDto>, S
                c.decisions_json,
                c.active_files_json,
                c.next_steps,
+               c.is_auto_recovery,
                c.created_at
              FROM checkpoints c
              INNER JOIN projects p ON p.id = c.project_id
@@ -750,6 +866,7 @@ fn get_project_checkpoints(project_name: String) -> Result<Vec<CheckpointDto>, S
         .query_map([project_name], |row| {
             let decisions_json: String = row.get(4)?;
             let active_files_json: String = row.get(5)?;
+            let is_auto_int: i64 = row.get(7)?;
             let decisions =
                 serde_json::from_str::<Vec<String>>(&decisions_json).unwrap_or_default();
             let active_files =
@@ -763,7 +880,8 @@ fn get_project_checkpoints(project_name: String) -> Result<Vec<CheckpointDto>, S
                 decisions,
                 active_files,
                 next_steps: row.get(6)?,
-                created_at: row.get(7)?,
+                is_auto_recovery: is_auto_int == 1,
+                created_at: row.get(8)?,
             })
         })
         .map_err(|e| format!("Failed to read checkpoints: {e}"))?;
@@ -847,6 +965,15 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            let app_handle = app.handle().clone();
+            session_watcher::spawn_session_watcher(
+                app_handle,
+                Arc::new(|| {
+                    let s = load_settings_internal();
+                    (s.auto_recovery_enabled, PathBuf::from(s.db_path))
+                }),
+            );
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -863,6 +990,7 @@ pub fn run() {
             deactivate_license,
             get_client_statuses,
             connect_clients,
+            recover_latest_session,
             get_db_overview,
             list_projects,
             get_project_checkpoints,

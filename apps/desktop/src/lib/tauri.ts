@@ -7,6 +7,7 @@ import type {
   ConnectOutcome,
   DbOverview,
   ProjectSummary,
+  RecoveryResult,
 } from "../types";
 
 export function isTauriRuntime(): boolean {
@@ -18,6 +19,7 @@ export async function getAppSettings(): Promise<AppSettings> {
     return {
       dbPath: "~/.membridge/memory.db",
       autoBackup: true,
+      autoRecoveryEnabled: true,
       licenseKey: "",
       licenseStatus: "free",
       licenseEmail: null,
@@ -63,6 +65,18 @@ export async function connectClients(
   });
 }
 
+export async function recoverLatestSession(): Promise<RecoveryResult> {
+  if (!isTauriRuntime()) {
+    return {
+      recovered: false,
+      turnsDetected: 0,
+      activeFiles: [],
+      message: "Session recovery requires the Tauri desktop runtime.",
+    };
+  }
+  return invoke<RecoveryResult>("recover_latest_session");
+}
+
 export async function getDbOverview(): Promise<DbOverview> {
   if (!isTauriRuntime()) {
     return {
@@ -104,5 +118,16 @@ export async function onWindowModeChanged(
   }
   return listen<boolean>("window-mode-changed", (event) => {
     handler(event.payload);
+  });
+}
+
+export async function onAutoRecoveryUpdated(
+  handler: () => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen("auto-recovery-updated", () => {
+    handler();
   });
 }

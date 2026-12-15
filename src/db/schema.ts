@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS checkpoints (
   decisions_json TEXT NOT NULL DEFAULT '[]',
   active_files_json TEXT NOT NULL DEFAULT '[]',
   next_steps TEXT NOT NULL DEFAULT '',
+  is_auto_recovery INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );

@@ -173,6 +173,16 @@ export class MemBridgeDB {
 
   private ensureSchema(): void {
     this.db.exec(SCHEMA_SQL);
+    const cols = queryAll<{ name: string }>(
+      this.db,
+      `PRAGMA table_info(checkpoints)`
+    );
+    const hasAutoRecovery = cols.some((c) => c.name === "is_auto_recovery");
+    if (!hasAutoRecovery) {
+      this.db.run(
+        `ALTER TABLE checkpoints ADD COLUMN is_auto_recovery INTEGER NOT NULL DEFAULT 0`
+      );
+    }
   }
 
   private recordDiskStat(): void {
@@ -267,6 +277,7 @@ export class MemBridgeDB {
     decisions_json: string;
     active_files_json: string;
     next_steps: string;
+    is_auto_recovery?: number;
     created_at: string;
   }): CheckpointRecord {
     return {
@@ -277,6 +288,7 @@ export class MemBridgeDB {
       decisions: parseJsonStringArray(row.decisions_json),
       active_files: parseJsonStringArray(row.active_files_json),
       next_steps: row.next_steps,
+      is_auto_recovery: Number(row.is_auto_recovery ?? 0) === 1,
       created_at: row.created_at,
     };
   }
@@ -293,6 +305,7 @@ export class MemBridgeDB {
     const activeFiles = sanitizeStringArray(input.active_files);
     const description = input.description?.trim();
     const techStack = input.tech_stack?.trim();
+    const isAutoRecovery = input.is_auto_recovery ? 1 : 0;
 
     return this.withFileLock(() => {
       this.syncFromDiskIfChanged();
@@ -351,8 +364,8 @@ export class MemBridgeDB {
 
         this.db.run(
           `INSERT INTO checkpoints (
-             project_id, source_agent, summary, decisions_json, active_files_json, next_steps, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+             project_id, source_agent, summary, decisions_json, active_files_json, next_steps, is_auto_recovery, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             project.id,
             sourceAgent,
@@ -360,6 +373,7 @@ export class MemBridgeDB {
             JSON.stringify(decisions),
             JSON.stringify(activeFiles),
             nextSteps,
+            isAutoRecovery,
             now,
           ]
         );
@@ -378,10 +392,11 @@ export class MemBridgeDB {
           decisions_json: string;
           active_files_json: string;
           next_steps: string;
+          is_auto_recovery: number;
           created_at: string;
         }>(
           this.db,
-          `SELECT id, project_id, source_agent, summary, decisions_json, active_files_json, next_steps, created_at
+          `SELECT id, project_id, source_agent, summary, decisions_json, active_files_json, next_steps, is_auto_recovery, created_at
            FROM checkpoints WHERE id = ?`,
           [checkpointId]
         );
@@ -446,10 +461,11 @@ export class MemBridgeDB {
       decisions_json: string;
       active_files_json: string;
       next_steps: string;
+      is_auto_recovery: number;
       created_at: string;
     }>(
       this.db,
-      `SELECT id, project_id, source_agent, summary, decisions_json, active_files_json, next_steps, created_at
+      `SELECT id, project_id, source_agent, summary, decisions_json, active_files_json, next_steps, is_auto_recovery, created_at
        FROM checkpoints
        WHERE project_id = ?
        ORDER BY created_at DESC, id DESC
@@ -545,10 +561,11 @@ export class MemBridgeDB {
       decisions_json: string;
       active_files_json: string;
       next_steps: string;
+      is_auto_recovery: number;
       created_at: string;
     }>(
       this.db,
-      `SELECT id, project_id, source_agent, summary, decisions_json, active_files_json, next_steps, created_at
+      `SELECT id, project_id, source_agent, summary, decisions_json, active_files_json, next_steps, is_auto_recovery, created_at
        FROM checkpoints
        WHERE project_id = ?
        ORDER BY created_at ${direction}, id ${direction}

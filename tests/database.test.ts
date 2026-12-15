@@ -140,4 +140,56 @@ describe("MemBridgeDB", () => {
       db.close();
     }
   });
+
+  it("persists is_auto_recovery and migrates legacy databases without the column", async () => {
+    const initSqlJs = (await import("sql.js")).default;
+    const SQL = await initSqlJs();
+    const legacy = new SQL.Database();
+    legacy.exec(`
+      CREATE TABLE projects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        tech_stack TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE checkpoints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER NOT NULL,
+        source_agent TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        decisions_json TEXT NOT NULL DEFAULT '[]',
+        active_files_json TEXT NOT NULL DEFAULT '[]',
+        next_steps TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO projects (name, created_at, updated_at) VALUES ('legacy-app', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+      INSERT INTO checkpoints (project_id, source_agent, summary, next_steps, created_at)
+        VALUES (1, 'claude', 'Legacy manual checkpoint', 'Continue', '2026-01-01T00:00:00Z');
+    `);
+    fs.writeFileSync(dbPath, Buffer.from(legacy.export()));
+    legacy.close();
+
+    const db = await MemBridgeDB.open(dbPath);
+    try {
+      const legacyLoaded = db.loadCheckpoint("legacy-app");
+      expect(legacyLoaded?.latest?.is_auto_recovery).toBe(false);
+
+      const autoSaved = db.saveCheckpoint({
+        project: "legacy-app",
+        source_agent: "claude-auto",
+        summary: "[Auto-Recovery] Captured before 5-hour limit.",
+        next_steps: "Resume with another account.",
+        is_auto_recovery: true,
+      });
+      expect(autoSaved.checkpoint.is_auto_recovery).toBe(true);
+
+      const loaded = db.loadCheckpoint("legacy-app", 5);
+      expect(loaded?.latest?.is_auto_recovery).toBe(true);
+      expect(loaded?.history[0].is_auto_recovery).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
 });

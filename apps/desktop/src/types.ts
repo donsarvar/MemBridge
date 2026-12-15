@@ -3,6 +3,7 @@ export type TabId = "clients" | "projects" | "settings";
 export interface AppSettings {
   dbPath: string;
   autoBackup: boolean;
+  autoRecoveryEnabled: boolean;
   licenseKey: string;
   licenseStatus: "free" | "pro" | string;
   licenseEmail?: string | null;
@@ -48,6 +49,7 @@ export interface Checkpoint {
   decisions: string[];
   activeFiles: string[];
   nextSteps: string;
+  isAutoRecovery: boolean;
   createdAt: string;
 }
 
@@ -56,4 +58,16 @@ export interface DbOverview {
   dbExists: boolean;
   projectCount: number;
   totalCheckpoints: number;
+}
+
+export interface RecoveryResult {
+  recovered: boolean;
+  projectName?: string | null;
+  checkpointId?: number | null;
+  sourceAgent?: string | null;
+  sourceFile?: string | null;
+  turnsDetected: number;
+  summary?: string | null;
+  activeFiles: string[];
+  message: string;
 }

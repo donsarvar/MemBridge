@@ -21,6 +21,7 @@ export interface CheckpointRow {
   decisions_json: string;
   active_files_json: string;
   next_steps: string;
+  is_auto_recovery: number;
   created_at: string;
 }
 
@@ -32,6 +33,7 @@ export interface CheckpointRecord {
   decisions: string[];
   active_files: string[];
   next_steps: string;
+  is_auto_recovery: boolean;
   created_at: string;
 }
 
@@ -44,6 +46,7 @@ export interface SaveCheckpointInput {
   next_steps: string;
   description?: string;
   tech_stack?: string;
+  is_auto_recovery?: boolean;
 }
 
 export interface SaveCheckpointResult {

@@ -9,6 +9,7 @@ import {
   GitCommitHorizontal,
   Layers,
   Search,
+  ShieldAlert,
 } from "lucide-react";
 import {
   formatCheckpointHandoffPrompt,
@@ -25,6 +26,19 @@ interface ProjectsExplorerProps {
   expanded: boolean;
   onSelectProject: (project: ProjectSummary) => Promise<void>;
   onClearProject: () => void;
+}
+
+function CornerStarGlint() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 28 28"
+      className="pointer-events-none absolute -right-2.5 -top-2.5 h-7 w-7 text-sky-100 drop-shadow-[0_0_8px_rgba(125,211,252,0.95)]"
+      fill="currentColor"
+    >
+      <path d="M14 0 L16.2 11.8 L28 14 L16.2 16.2 L14 28 L11.8 16.2 L0 14 L11.8 11.8 Z" />
+    </svg>
+  );
 }
 
 export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
@@ -57,38 +71,31 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
     const prompt = formatCheckpointHandoffPrompt(project, checkpoint);
     try {
       await navigator.clipboard.writeText(prompt);
-      setCopiedId(checkpoint.id);
-      setTimeout(() => {
-        setCopiedId((prev) => (prev === checkpoint.id ? null : prev));
-      }, 2000);
     } catch {
-      // Fallback textarea copy if clipboard API is restricted
       const el = document.createElement("textarea");
       el.value = prompt;
       document.body.appendChild(el);
       el.select();
       document.execCommand("copy");
       document.body.removeChild(el);
-      setCopiedId(checkpoint.id);
-      setTimeout(() => {
-        setCopiedId((prev) => (prev === checkpoint.id ? null : prev));
-      }, 2000);
     }
+    setCopiedId(checkpoint.id);
+    setTimeout(() => {
+      setCopiedId((prev) => (prev === checkpoint.id ? null : prev));
+    }, 2000);
   };
 
   if (projects.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/[0.1] bg-[#14161b] px-6 py-12 text-center">
-        <FolderGit2 className="h-8 w-8 text-zinc-500" />
-        <h3 className="mt-3 text-sm font-semibold text-zinc-200">
+      <div className="glass-card flex flex-col items-center justify-center rounded-2xl border-dashed px-6 py-12 text-center">
+        <FolderGit2 className="h-8 w-8 text-sky-300/70" />
+        <h3 className="mt-3 text-sm font-semibold text-[#F8FAFC]">
           No projects tracked yet
         </h3>
-        <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-400">
-          Once Claude, Codex, or Antigravity calls{" "}
-          <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-zinc-200">
-            save_checkpoint
-          </code>
-          , your project handoffs and decisions will appear here automatically.
+        <p className="mt-1 max-w-xs text-xs leading-relaxed text-[#8FA3BF]">
+          Once Claude, Codex, or Antigravity saves a checkpoint—or the
+          background watcher captures an active session—your handoffs will
+          appear here automatically.
         </p>
       </div>
     );
@@ -97,54 +104,62 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
   const renderProjectList = () => (
     <div className="space-y-2.5">
       <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8FA3BF]" />
         <input
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter projects or agents..."
-          className="w-full rounded-lg border border-white/[0.08] bg-[#14161b] py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/50 focus:outline-none"
+          className="glass-card w-full rounded-xl py-2 pl-8 pr-3 text-xs text-[#F8FAFC] placeholder:text-[#8FA3BF]/60 focus:border-sky-400/50 focus:outline-none"
         />
       </div>
 
       <div className="space-y-2">
-        {filteredProjects.map((project) => {
+        {filteredProjects.map((project, idx) => {
           const isSelected = selectedProject?.id === project.id;
+          const isAutoAgent = (project.lastSourceAgent ?? "").endsWith("-auto");
           return (
             <button
               key={project.id}
               type="button"
               onClick={() => void onSelectProject(project)}
-              className={`w-full rounded-xl border p-3 text-left transition ${
-                isSelected
-                  ? "border-emerald-500/40 bg-emerald-500/[0.06]"
-                  : "border-white/[0.08] bg-[#14161b] hover:border-white/[0.16]"
+              className={`w-full rounded-2xl p-3.5 text-left transition ${
+                isSelected || (idx === 0 && !selectedProject)
+                  ? "glass-card-featured"
+                  : "glass-card hover:border-sky-300/30"
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <span className="truncate font-mono text-xs font-semibold text-zinc-100">
+                <span className="truncate font-mono text-xs font-semibold text-[#F8FAFC]">
                   {project.name}
                 </span>
-                {project.lastSourceAgent && (
-                  <span
-                    className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] ${getAgentBadgeStyle(
-                      project.lastSourceAgent
-                    )}`}
-                  >
-                    {project.lastSourceAgent}
-                  </span>
-                )}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {isAutoAgent && (
+                    <span className="rounded-full border border-sky-400/30 bg-sky-400/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
+                      Auto-Recovered
+                    </span>
+                  )}
+                  {project.lastSourceAgent && (
+                    <span
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${getAgentBadgeStyle(
+                        project.lastSourceAgent
+                      )}`}
+                    >
+                      {project.lastSourceAgent}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {project.techStack && (
-                <p className="mt-1 truncate text-[11px] text-zinc-400">
+                <p className="mt-1 truncate text-[11px] text-[#8FA3BF]">
                   {project.techStack}
                 </p>
               )}
 
-              <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-500">
+              <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#8FA3BF]">
                 <span className="inline-flex items-center gap-1">
-                  <GitCommitHorizontal className="h-3 w-3" />
+                  <GitCommitHorizontal className="h-3 w-3 text-sky-300/80" />
                   {project.checkpointCount} checkpoint
                   {project.checkpointCount === 1 ? "" : "s"}
                 </span>
@@ -164,77 +179,87 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
 
   const renderCheckpointsDetail = (project: ProjectSummary) => (
     <div className="space-y-3">
-      <div className="rounded-xl border border-white/[0.08] bg-[#14161b] p-3.5">
+      <div className="glass-card rounded-2xl p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             {!expanded && (
               <button
                 type="button"
                 onClick={onClearProject}
-                className="mb-2 inline-flex items-center gap-1 text-xs font-medium text-zinc-400 hover:text-zinc-200"
+                className="mb-2 inline-flex items-center gap-1 text-xs font-medium text-sky-300 hover:text-sky-200"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 All projects
               </button>
             )}
-            <h3 className="truncate font-mono text-sm font-semibold text-zinc-100">
+            <h3 className="truncate font-mono text-sm font-semibold text-[#F8FAFC]">
               {project.name}
             </h3>
             {project.description && (
-              <p className="mt-1 text-xs text-zinc-400">{project.description}</p>
+              <p className="mt-1 text-xs text-[#8FA3BF]">{project.description}</p>
             )}
             {project.techStack && (
-              <div className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] text-zinc-300">
-                <Layers className="h-3 w-3 text-zinc-400" />
+              <div className="glass-pill mt-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] text-sky-100">
+                <Layers className="h-3 w-3 text-sky-300" />
                 {project.techStack}
               </div>
             )}
           </div>
-          <span className="shrink-0 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-zinc-300">
+          <span className="glass-pill shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium text-sky-200">
             {checkpoints.length} saved
           </span>
         </div>
       </div>
 
       {loadingCheckpoints ? (
-        <div className="rounded-xl border border-white/[0.08] bg-[#14161b] p-6 text-center text-xs text-zinc-400">
+        <div className="glass-card rounded-2xl p-6 text-center text-xs text-[#8FA3BF]">
           Loading checkpoints...
         </div>
       ) : checkpoints.length === 0 ? (
-        <div className="rounded-xl border border-white/[0.08] bg-[#14161b] p-6 text-center text-xs text-zinc-400">
+        <div className="glass-card rounded-2xl p-6 text-center text-xs text-[#8FA3BF]">
           No checkpoints saved for this project yet.
         </div>
       ) : (
         <div className="space-y-3">
           {checkpoints.map((cp, index) => {
             const isCopied = copiedId === cp.id;
+            const isFeatured = index === 0 || cp.isAutoRecovery;
             return (
               <article
                 key={cp.id}
-                className="rounded-xl border border-white/[0.08] bg-[#14161b] p-3.5"
+                className={`rounded-2xl p-4 ${
+                  isFeatured ? "glass-card-featured" : "glass-card"
+                }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-zinc-300">
+                {index === 0 && <CornerStarGlint />}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200/10 pb-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-sky-100">
                       #{cp.id}
                     </span>
                     <span
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium ${getAgentBadgeStyle(
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${getAgentBadgeStyle(
                         cp.sourceAgent
                       )}`}
                     >
                       {cp.sourceAgent}
                     </span>
-                    {index === 0 && (
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
-                        Latest
+                    {cp.isAutoRecovery ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-sky-300/35 bg-sky-400/15 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-100">
+                        <ShieldAlert className="h-3 w-3 text-sky-300" />
+                        Auto-Recovered
                       </span>
-                    )}
+                    ) : index === 0 ? (
+                      <span className="rounded-full border border-cyan-300/30 bg-cyan-400/15 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-cyan-200">
+                        In progress · Latest
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-2">
                     <span
-                      className="text-[11px] text-zinc-500"
+                      className="text-[11px] text-[#8FA3BF]"
                       title={cp.createdAt}
                     >
                       {formatRelativeTime(cp.createdAt)}
@@ -242,16 +267,16 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopyHandoff(project, cp)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-zinc-100 transition hover:bg-white/[0.1]"
+                      className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-[#F8FAFC] transition hover:border-sky-300/45"
                     >
                       {isCopied ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-400" />
-                          <span className="text-emerald-300">Copied</span>
+                          <Check className="h-3 w-3 text-sky-300" />
+                          <span className="text-sky-200">Copied!</span>
                         </>
                       ) : (
                         <>
-                          <Copy className="h-3 w-3 text-zinc-400" />
+                          <Copy className="h-3 w-3 text-sky-300" />
                           <span>Copy Handoff Prompt</span>
                         </>
                       )}
@@ -259,19 +284,19 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
                   </div>
                 </div>
 
-                <p className="mt-2.5 text-xs leading-relaxed text-zinc-200">
+                <p className="mt-3 whitespace-pre-line text-xs leading-relaxed text-[#F8FAFC]/90">
                   {cp.summary}
                 </p>
 
                 {cp.decisions.length > 0 && (
                   <div className="mt-3">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8FA3BF]">
                       Decisions
                     </div>
-                    <ul className="mt-1 space-y-1 text-xs text-zinc-300">
+                    <ul className="mt-1 space-y-1 text-xs text-slate-200">
                       {cp.decisions.map((decision, i) => (
-                        <li key={i} className="flex items-start gap-1.5">
-                          <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-emerald-400" />
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.8)]" />
                           <span>{decision}</span>
                         </li>
                       ))}
@@ -281,16 +306,16 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
 
                 {cp.activeFiles.length > 0 && (
                   <div className="mt-3">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8FA3BF]">
                       Active Files
                     </div>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {cp.activeFiles.map((file) => (
                         <span
                           key={file}
-                          className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-zinc-300"
+                          className="glass-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] text-sky-100"
                         >
-                          <FileCode2 className="h-3 w-3 text-zinc-500" />
+                          <FileCode2 className="h-3 w-3 text-sky-300" />
                           {file}
                         </span>
                       ))}
@@ -299,11 +324,11 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
                 )}
 
                 {cp.nextSteps && (
-                  <div className="mt-3 rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <div className="mt-3 rounded-xl border border-sky-300/15 bg-sky-950/35 p-3">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
                       Next Steps
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-zinc-200">
+                    <p className="mt-1 text-xs leading-relaxed text-[#F8FAFC]/90">
                       {cp.nextSteps}
                     </p>
                   </div>
@@ -329,8 +354,9 @@ export const ProjectsExplorer: React.FC<ProjectsExplorerProps> = ({
         {selectedProject ? (
           renderCheckpointsDetail(selectedProject)
         ) : (
-          <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-[#14161b] text-xs text-zinc-500">
-            Select a project from the left to inspect checkpoints and copy handoff prompts.
+          <div className="glass-card flex h-64 items-center justify-center rounded-2xl border-dashed text-xs text-[#8FA3BF]">
+            Select a project from the left to inspect checkpoints and copy
+            handoff prompts.
           </div>
         )}
       </div>

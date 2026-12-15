@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_SQL: &str = r#"
+pub(crate) const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS checkpoints (
   decisions_json TEXT NOT NULL DEFAULT '[]',
   active_files_json TEXT NOT NULL DEFAULT '[]',
   next_steps TEXT NOT NULL DEFAULT '',
+  is_auto_recovery INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
@@ -57,7 +58,30 @@ pub fn resolve_db_path() -> PathBuf {
     home.join(".membridge").join("memory.db")
 }
 
-fn open_db(db_path: &Path) -> Result<Connection, String> {
+pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(SCHEMA_SQL)
+        .map_err(|e| format!("Failed to initialize schema: {e}"))?;
+
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(checkpoints)")
+        .map_err(|e| format!("Failed to inspect schema: {e}"))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("Failed to read table_info: {e}"))?
+        .filter_map(Result::ok)
+        .collect();
+
+    if !cols.iter().any(|c| c == "is_auto_recovery") {
+        conn.execute(
+            "ALTER TABLE checkpoints ADD COLUMN is_auto_recovery INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("Failed to migrate checkpoints table: {e}"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn open_db(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create database directory: {e}"))?;
@@ -66,12 +90,11 @@ fn open_db(db_path: &Path) -> Result<Connection, String> {
         .map_err(|e| format!("Failed to open SQLite database {}: {e}", db_path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| format!("Failed to set busy_timeout: {e}"))?;
-    conn.execute_batch(SCHEMA_SQL)
-        .map_err(|e| format!("Failed to initialize schema: {e}"))?;
+    ensure_schema(&conn)?;
     Ok(conn)
 }
 
-fn now_iso8601_utc() -> String {
+pub(crate) fn now_iso8601_utc() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -98,7 +121,7 @@ fn now_iso8601_utc() -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.000Z")
 }
 
-fn normalize_project_slug(name: &str) -> Result<String, String> {
+pub(crate) fn normalize_project_slug(name: &str) -> Result<String, String> {
     let mut slug = String::new();
     let mut prev_dash = true;
     for ch in name.trim().to_lowercase().chars() {

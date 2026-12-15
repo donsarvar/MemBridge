@@ -345,3 +345,145 @@ export function isServerConfiguredInFile(
     return false;
   }
 }
+
+export const AUTO_SAVE_RULE_START = "<!-- MEMBRIDGE_AUTO_SAVE_START -->";
+export const AUTO_SAVE_RULE_END = "<!-- MEMBRIDGE_AUTO_SAVE_END -->";
+
+export const AUTO_SAVE_RULE_BLOCK = `${AUTO_SAVE_RULE_START}
+## MemBridge Auto-Checkpoint Rule
+Automatically call \`membridge:save_checkpoint\` silently after completing significant code changes, architectural decisions, or every ~4-5 turns so work can be resumed seamlessly if session limits are reached.
+${AUTO_SAVE_RULE_END}`;
+
+export interface RuleInjectionOutcome {
+  filePath: string;
+  clientId: "claude-code" | "codex-cli";
+  status: "created" | "updated" | "unchanged" | "skipped" | "error";
+  backupPath?: string;
+  message: string;
+}
+
+export function upsertAutoCheckpointRuleBlock(existingContent: string): {
+  nextContent: string;
+  changed: boolean;
+} {
+  const normalized = existingContent.replace(/\r\n/g, "\n");
+  const startIdx = normalized.indexOf(AUTO_SAVE_RULE_START);
+  const endIdx = normalized.indexOf(AUTO_SAVE_RULE_END);
+
+  if (startIdx !== -1 && endIdx !== -1 && endIdx >= startIdx) {
+    const afterEnd = endIdx + AUTO_SAVE_RULE_END.length;
+    const currentBlock = normalized.slice(startIdx, afterEnd);
+    if (currentBlock === AUTO_SAVE_RULE_BLOCK) {
+      return { nextContent: existingContent, changed: false };
+    }
+    const prefix = normalized.slice(0, startIdx).trimEnd();
+    const suffix = normalized.slice(afterEnd).trimStart();
+    const parts = [prefix, AUTO_SAVE_RULE_BLOCK, suffix].filter(
+      (part) => part.length > 0
+    );
+    return { nextContent: `${parts.join("\n\n")}\n`, changed: true };
+  }
+
+  const trimmed = normalized.trimEnd();
+  const nextContent = trimmed
+    ? `${trimmed}\n\n${AUTO_SAVE_RULE_BLOCK}\n`
+    : `${AUTO_SAVE_RULE_BLOCK}\n`;
+  return { nextContent, changed: true };
+}
+
+export function injectGlobalAutoCheckpointRules(options: {
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  backup?: boolean;
+  dryRun?: boolean;
+  clientIds?: string[];
+  createIfMissing?: boolean;
+} = {}): RuleInjectionOutcome[] {
+  const homeDir = options.homeDir ?? process.env.HOME ?? process.env.USERPROFILE ?? ".";
+  const env = options.env ?? process.env;
+  const codexHome = env.CODEX_HOME?.trim() || path.join(homeDir, ".codex");
+
+  const ruleTargets: Array<{
+    clientId: "claude-code" | "codex-cli";
+    filePath: string;
+    dirExists: boolean;
+  }> = [
+    {
+      clientId: "claude-code",
+      filePath: path.join(homeDir, ".claude", "CLAUDE.md"),
+      dirExists:
+        fs.existsSync(path.join(homeDir, ".claude")) ||
+        fs.existsSync(path.join(homeDir, ".claude.json")),
+    },
+    {
+      clientId: "codex-cli",
+      filePath: path.join(codexHome, "AGENTS.md"),
+      dirExists: fs.existsSync(codexHome),
+    },
+  ];
+
+  const filterSet =
+    options.clientIds && options.clientIds.length > 0
+      ? new Set(options.clientIds)
+      : null;
+
+  return ruleTargets
+    .filter((t) => !filterSet || filterSet.has(t.clientId))
+    .map((target) => {
+      const exists = fs.existsSync(target.filePath);
+      const shouldWrite =
+        exists || Boolean(options.createIfMissing) || target.dirExists;
+
+      if (!shouldWrite) {
+        return {
+          filePath: target.filePath,
+          clientId: target.clientId,
+          status: "skipped",
+          message: `Skipped ${target.filePath} (client not detected).`,
+        };
+      }
+
+      const existingContent = exists
+        ? fs.readFileSync(target.filePath, "utf8")
+        : "";
+      const { nextContent, changed } =
+        upsertAutoCheckpointRuleBlock(existingContent);
+
+      if (!changed) {
+        return {
+          filePath: target.filePath,
+          clientId: target.clientId,
+          status: "unchanged",
+          message: `Auto-checkpoint rule already up to date in ${target.filePath}.`,
+        };
+      }
+
+      if (options.dryRun) {
+        return {
+          filePath: target.filePath,
+          clientId: target.clientId,
+          status: exists ? "updated" : "created",
+          message: `[dry-run] Would ${exists ? "update" : "create"} ${target.filePath}`,
+        };
+      }
+
+      let backupPath: string | undefined;
+      if (exists && options.backup !== false) {
+        backupPath = createBackup(target.filePath);
+      }
+
+      writeFileAtomic(target.filePath, nextContent);
+      return {
+        filePath: target.filePath,
+        clientId: target.clientId,
+        status: exists ? "updated" : "created",
+        backupPath,
+        message: exists
+          ? backupPath
+            ? `Injected auto-checkpoint rule into ${target.filePath} (backup: ${backupPath})`
+            : `Injected auto-checkpoint rule into ${target.filePath}`
+          : `Created ${target.filePath} with auto-checkpoint rule`,
+      };
+    });
+}
+

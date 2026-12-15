@@ -4,8 +4,9 @@ export function formatCheckpointHandoffPrompt(
   project: ProjectSummary,
   checkpoint: Checkpoint
 ): string {
+  const recoveryTag = checkpoint.isAutoRecovery ? " [Auto-Recovered]" : "";
   const lines: string[] = [
-    `# Context Handoff: ${project.name}`,
+    `# Context Handoff: ${project.name}${recoveryTag}`,
     `Resuming from **${checkpoint.sourceAgent}** (Checkpoint #${checkpoint.id}, saved ${checkpoint.createdAt}).`,
   ];
 
@@ -65,13 +66,13 @@ export function formatRelativeTime(isoDate?: string | null): string {
 export function getAgentBadgeStyle(agent?: string | null): string {
   const normalized = (agent ?? "").toLowerCase();
   if (normalized.includes("claude")) {
-    return "bg-amber-500/10 text-amber-300 border-amber-500/20";
+    return "bg-amber-400/10 text-amber-200 border-amber-300/25";
   }
   if (normalized.includes("codex") || normalized.includes("openai") || normalized.includes("gpt")) {
-    return "bg-emerald-500/10 text-emerald-300 border-emerald-500/20";
+    return "bg-cyan-400/10 text-cyan-200 border-cyan-300/25";
   }
   if (normalized.includes("antigravity") || normalized.includes("gemini")) {
-    return "bg-sky-500/10 text-sky-300 border-sky-500/20";
+    return "bg-sky-400/15 text-sky-200 border-sky-300/30";
   }
-  return "bg-zinc-500/10 text-zinc-300 border-zinc-500/20";
+  return "bg-slate-400/10 text-slate-200 border-slate-300/20";
 }
