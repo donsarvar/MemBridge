@@ -1,0 +1,340 @@
+import fs from "node:fs";
+import path from "node:path";
+import type {
+  ClientTarget,
+  ConnectOutcome,
+  McpServerCommandSpec,
+} from "../types/index.js";
+import { isTargetDetected } from "./targets.js";
+
+export interface InjectOptions {
+  dryRun?: boolean;
+  createIfMissing?: boolean;
+  serverName?: string;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function createBackup(filePath: string): string {
+  const backupPath = `${filePath}.bak`;
+  fs.copyFileSync(filePath, backupPath);
+  return backupPath;
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, content, "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
+function escapeTomlString(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t");
+}
+
+function renderTomlMcpSection(
+  serverName: string,
+  spec: McpServerCommandSpec
+): string {
+  const lines: string[] = [
+    `[mcp_servers.${serverName}]`,
+    `command = "${escapeTomlString(spec.command)}"`,
+    `args = [${spec.args.map((a) => `"${escapeTomlString(a)}"`).join(", ")}]`,
+  ];
+
+  if (spec.env && Object.keys(spec.env).length > 0) {
+    lines.push("", `[mcp_servers.${serverName}.env]`);
+    for (const [k, v] of Object.entries(spec.env)) {
+      lines.push(`${k} = "${escapeTomlString(v)}"`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function isTomlHeaderLine(trimmed: string): boolean {
+  return /^\[[^\]]+\]$/.test(trimmed);
+}
+
+function matchesMcpServerHeader(trimmed: string, serverName: string): boolean {
+  const escaped = serverName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `^\\[mcp_servers\\.(?:${escaped}|"${escaped}")(\\.env)?\\]$`
+  );
+  return pattern.test(trimmed);
+}
+
+export function upsertTomlMcpSection(
+  existingContent: string,
+  serverName: string,
+  spec: McpServerCommandSpec
+): { nextContent: string; changed: boolean } {
+  const targetSection = renderTomlMcpSection(serverName, spec);
+  const normalizedExisting = existingContent.replace(/\r\n/g, "\n");
+  const lines = normalizedExisting.split("\n");
+
+  const keptLines: string[] = [];
+  let inTargetSection = false;
+  let foundExistingSection = false;
+  let existingBlockLines: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (isTomlHeaderLine(trimmed)) {
+      if (matchesMcpServerHeader(trimmed, serverName)) {
+        inTargetSection = true;
+        foundExistingSection = true;
+        existingBlockLines.push(line);
+        continue;
+      } else {
+        inTargetSection = false;
+      }
+    }
+
+    if (inTargetSection) {
+      existingBlockLines.push(line);
+    } else {
+      keptLines.push(line);
+    }
+  }
+
+  if (foundExistingSection) {
+    const existingNormalized = existingBlockLines.join("\n").trim();
+    if (existingNormalized === targetSection.trim()) {
+      return { nextContent: existingContent, changed: false };
+    }
+  }
+
+  const baseBody = keptLines.join("\n").trimEnd();
+  const nextContent = baseBody
+    ? `${baseBody}\n\n${targetSection}\n`
+    : `${targetSection}\n`;
+
+  return { nextContent, changed: true };
+}
+
+export function injectJsonConfig(
+  target: ClientTarget,
+  spec: McpServerCommandSpec,
+  options: InjectOptions = {}
+): ConnectOutcome {
+  const serverName = options.serverName ?? "membridge";
+  const exists = fs.existsSync(target.configPath);
+
+  if (!exists && !options.createIfMissing) {
+    return {
+      target,
+      status: "skipped",
+      message: `Config not found at ${target.configPath} (use --all or --client ${target.id} to create it).`,
+    };
+  }
+
+  let parsed: Record<string, unknown> = {};
+  if (exists) {
+    const raw = fs.readFileSync(target.configPath, "utf8").trim();
+    if (raw.length > 0) {
+      try {
+        const json: unknown = JSON.parse(raw);
+        if (!isPlainObject(json)) {
+          return {
+            target,
+            status: "error",
+            message: `Expected JSON object at root of ${target.configPath}.`,
+          };
+        }
+        parsed = json;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          target,
+          status: "error",
+          message: `Invalid JSON in ${target.configPath}: ${msg}`,
+        };
+      }
+    }
+  }
+
+  const existingServers = parsed.mcpServers;
+  if (existingServers !== undefined && !isPlainObject(existingServers)) {
+    return {
+      target,
+      status: "error",
+      message: `Expected "mcpServers" to be an object in ${target.configPath}.`,
+    };
+  }
+
+  const mcpServers: Record<string, unknown> = existingServers
+    ? { ...existingServers }
+    : {};
+
+  const entry: McpServerCommandSpec = {
+    command: spec.command,
+    args: [...spec.args],
+    ...(spec.env && Object.keys(spec.env).length > 0 ? { env: spec.env } : {}),
+  };
+
+  if (deepEqualJson(mcpServers[serverName], entry)) {
+    return {
+      target,
+      status: "unchanged",
+      message: `Already configured in ${target.configPath}.`,
+    };
+  }
+
+  mcpServers[serverName] = entry;
+  const nextRoot = {
+    ...parsed,
+    mcpServers,
+  };
+  const serialized = `${JSON.stringify(nextRoot, null, 2)}\n`;
+
+  if (options.dryRun) {
+    return {
+      target,
+      status: exists ? "updated" : "created",
+      message: `[dry-run] Would ${exists ? "update" : "create"} ${target.configPath}`,
+    };
+  }
+
+  let backupPath: string | undefined;
+  if (exists) {
+    backupPath = createBackup(target.configPath);
+  }
+
+  writeFileAtomic(target.configPath, serialized);
+
+  return {
+    target,
+    status: exists ? "updated" : "created",
+    backupPath,
+    message: exists
+      ? `Updated ${target.configPath} (backup: ${backupPath})`
+      : `Created ${target.configPath}`,
+  };
+}
+
+export function injectTomlConfig(
+  target: ClientTarget,
+  spec: McpServerCommandSpec,
+  options: InjectOptions = {}
+): ConnectOutcome {
+  const serverName = options.serverName ?? "membridge";
+  const exists = fs.existsSync(target.configPath);
+
+  if (!exists && !options.createIfMissing) {
+    return {
+      target,
+      status: "skipped",
+      message: `Config not found at ${target.configPath} (use --all or --client ${target.id} to create it).`,
+    };
+  }
+
+  const existingContent = exists
+    ? fs.readFileSync(target.configPath, "utf8")
+    : "";
+  const { nextContent, changed } = upsertTomlMcpSection(
+    existingContent,
+    serverName,
+    spec
+  );
+
+  if (!changed) {
+    return {
+      target,
+      status: "unchanged",
+      message: `Already configured in ${target.configPath}.`,
+    };
+  }
+
+  if (options.dryRun) {
+    return {
+      target,
+      status: exists ? "updated" : "created",
+      message: `[dry-run] Would ${exists ? "update" : "create"} ${target.configPath}`,
+    };
+  }
+
+  let backupPath: string | undefined;
+  if (exists) {
+    backupPath = createBackup(target.configPath);
+  }
+
+  writeFileAtomic(target.configPath, nextContent);
+
+  return {
+    target,
+    status: exists ? "updated" : "created",
+    backupPath,
+    message: exists
+      ? `Updated ${target.configPath} (backup: ${backupPath})`
+      : `Created ${target.configPath}`,
+  };
+}
+
+export function connectTargets(
+  targets: ClientTarget[],
+  spec: McpServerCommandSpec,
+  options: InjectOptions & { forceAll?: boolean } = {}
+): ConnectOutcome[] {
+  return targets.map((target) => {
+    const shouldCreate =
+      Boolean(options.createIfMissing) ||
+      Boolean(options.forceAll) ||
+      isTargetDetected(target);
+
+    if (!shouldCreate && !target.exists) {
+      return {
+        target,
+        status: "skipped",
+        message: `${target.displayName} not detected at ${target.configPath}.`,
+      };
+    }
+
+    if (target.format === "toml") {
+      return injectTomlConfig(target, spec, {
+        ...options,
+        createIfMissing: shouldCreate,
+      });
+    }
+
+    return injectJsonConfig(target, spec, {
+      ...options,
+      createIfMissing: shouldCreate,
+    });
+  });
+}
+
+export function isServerConfiguredInFile(
+  target: ClientTarget,
+  serverName = "membridge"
+): boolean {
+  if (!fs.existsSync(target.configPath)) {
+    return false;
+  }
+  try {
+    const content = fs.readFileSync(target.configPath, "utf8");
+    if (target.format === "toml") {
+      return content
+        .split(/\r?\n/)
+        .some((line) => matchesMcpServerHeader(line.trim(), serverName));
+    }
+    const parsed: unknown = JSON.parse(content);
+    if (!isPlainObject(parsed)) return false;
+    if (!isPlainObject(parsed.mcpServers)) return false;
+    return serverName in parsed.mcpServers;
+  } catch {
+    return false;
+  }
+}
